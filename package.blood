@@ -1,0 +1,5 @@
+Package {
+    name: "efifs_blood"
+    version: "0.1.0"
+    entry: "efifs_blood.main"
+}

@@ -1,0 +1,157 @@
+/// efifs-blood — host-side EFI filesystem probe (Blood edition).
+/// Original clean-room code. It does NOT produce .efi drivers; it
+/// identifies filesystems in an image by on-disk signatures and
+/// names the EfiFs driver an EFI shell would need.
+/// Blood is early pre-alpha; pinned to 0.0.26.
+/// Note: Blood reads the whole image into memory, so use this on
+/// partition images / samples, not multi-GB disk images.
+namespace efifs_blood
+
+pub fn byte_at(data: Vec<u8>, i: u64) -> u64 {
+    if i >= data.len() { 0 } else { data[i].to_u64() }
+}
+
+pub fn has(data: Vec<u8>, off: u64, magic: str) -> bool {
+    if data.len() < off + magic.len() { return false }
+    let i: u64 = 0
+    loop {
+        if i >= magic.len() { break true }
+        if byte_at(data, off + i) != magic.byte(i).to_u64() { break false }
+        i += 1
+    }
+}
+
+pub fn detect(data: Vec<u8>) -> str {
+    if has(data, 32769, "CD001") { return "iso9660" }
+    if has(data, 3, "EXFAT   ") { return "exfat" }
+    if has(data, 3, "NTFS    ") { return "ntfs" }
+    if has(data, 82, "FAT32   ") { return "fat32" }
+    if has(data, 54, "FAT12   ") { return "fat12" }
+    if has(data, 54, "FAT16   ") { return "fat16" }
+    if byte_at(data, 1080) == 83 && byte_at(data, 1081) == 239 {
+        // ext2/3/4 superblock magic 0xEF53; incompat extents => ext4,
+        // compat has_journal => ext3.
+        if byte_at(data, 1120) % 128 >= 64 { return "ext4" }
+        if byte_at(data, 1116) % 8 >= 4 { return "ext3" }
+        return "ext2"
+    }
+    if has(data, 65600, "_BHRfS_M") { return "btrfs" }
+    if has(data, 0, "XFSB") { return "xfs" }
+    if has(data, 0, "hsqs") { return "squashfs" }
+    if has(data, 1024, "H+") || has(data, 1024, "HX") { return "hfsplus" }
+    if has(data, 32, "NXSB") { return "apfs" }
+    "unknown"
+}
+
+pub fn valid_arch(arch: str) -> bool {
+    arch == "x64" || arch == "ia32" || arch == "aa64" || arch == "arm"
+        || arch == "riscv64" || arch == "loongarch64"
+}
+
+pub fn driver_for(fs: str, arch: str) -> str {
+    if !valid_arch(arch) { return "" }
+    if fs == "fat12" || fs == "fat16" || fs == "fat32" || fs == "unknown" {
+        return ""
+    }
+    let base = if fs == "ext2" || fs == "ext3" || fs == "ext4" { "ext2" } else { fs }
+    let out = base.clone()
+    out.push("_")
+    out.push(arch)
+    out.push(".efi")
+    out
+}
+
+pub fn report(path: str, data: Vec<u8>, arch: str) -> str {
+    let fs = detect(data)
+    let out = "image: "
+    out.push(path)
+    out.push("\nsize: ")
+    std.text.push_u64(mut out, data.len())
+    out.push(" bytes\nfilesystem: ")
+    out.push(fs)
+    out.push("\n")
+    let drv = driver_for(fs, arch)
+    if drv.len() > 0 {
+        out.push("efi driver needed: ")
+        out.push(drv)
+        out.push("\nEFI shell: load fs0:\\")
+        out.push(driver_for(fs, arch))
+        out.push("\n           map -r\n")
+    } else if fs.starts_with("fat") {
+        out.push("efi driver needed: none (FAT is native to UEFI firmware)\n")
+    } else {
+        out.push("efi driver needed: unknown filesystem, no driver named\n")
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let raw = std.os.args()
+        let args = if raw.len() > 0 && raw[0].contains("efifs") {
+            raw.slice(1, raw.len())
+        } else { raw }
+        if args.len() >= 2 && (args[0] == "probe" || args[0] == "plan") {
+            let arch = if args.len() >= 3 { args[2] } else { "x64" }
+            if !valid_arch(arch) {
+                std.sys.Stdio.eprintln("error: unknown arch (x64|ia32|aa64|arm|riscv64|loongarch64)")
+                1
+            } else {
+                let data = std.sys.Fs.read(args[1])?
+                std.sys.Stdio.write_out(report(args[1], data, arch))?
+                0
+            }
+        } else if args.len() >= 1 && args[0] == "drivers" {
+            let arch = if args.len() >= 2 { args[1] } else { "x64" }
+            let names = ["ntfs", "exfat", "ext2", "btrfs", "xfs", "iso9660",
+                         "udf", "hfs", "hfsplus", "erofs", "f2fs", "jfs", "squashfs"]
+            let out = ""
+            for n in names {
+                out.push(n)
+                out.push("_")
+                out.push(arch)
+                out.push(".efi\n")
+            }
+            std.sys.Stdio.write_out(out)?
+            0
+        } else if args.len() >= 1 && args[0] == "--version" {
+            std.sys.Stdio.write_out("efifs-blood 0.1.0\n")?
+            0
+        } else {
+            std.sys.Stdio.eprintln("efifs-blood 0.1.0 — usage: efifs-blood probe|plan <image> [arch] | drivers [arch]")
+            2
+        }
+    }
+}
+
+fn sample(size: u64, off: u64, magic: str) -> Vec<u8> {
+    let data: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        if i >= size { break }
+        data.push(0)
+        i += 1
+    }
+    let j: u64 = 0
+    loop {
+        if j >= magic.len() { break }
+        data[off + j] = magic.byte(j)
+        j += 1
+    }
+    data
+}
+
+test "detects filesystems" {
+    assert detect(sample(1024, 3, "NTFS    ")) == "ntfs"
+    assert detect(sample(1024, 82, "FAT32   ")) == "fat32"
+    assert detect(sample(40000, 32769, "CD001")) == "iso9660"
+    assert detect(sample(70000, 65600, "_BHRfS_M")) == "btrfs"
+    assert detect(sample(2048, 0, "")) == "unknown"
+}
+
+test "driver names" {
+    assert driver_for("ntfs", "x64") == "ntfs_x64.efi"
+    assert driver_for("ext4", "aa64") == "ext2_aa64.efi"
+    assert driver_for("fat32", "x64") == ""
+    assert driver_for("ntfs", "sparc") == ""
+}
