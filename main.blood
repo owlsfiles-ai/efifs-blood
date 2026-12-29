@@ -22,12 +22,15 @@ pub fn has(data: Vec<u8>, off: u64, magic: str) -> bool {
 }
 
 pub fn detect(data: Vec<u8>) -> str {
-    if has(data, 32769, "CD001") { return "iso9660" }
+    if byte_at(data, 32768) == 1 && has(data, 32769, "CD001") { return "iso9660" }
     if has(data, 3, "EXFAT   ") { return "exfat" }
     if has(data, 3, "NTFS    ") { return "ntfs" }
-    if has(data, 82, "FAT32   ") { return "fat32" }
-    if has(data, 54, "FAT12   ") { return "fat12" }
-    if has(data, 54, "FAT16   ") { return "fat16" }
+    let bps = byte_at(data, 11) + byte_at(data, 12) * 256
+    if bps == 512 || bps == 1024 || bps == 2048 || bps == 4096 {
+        if has(data, 82, "FAT32   ") { return "fat32" }
+        if has(data, 54, "FAT12   ") { return "fat12" }
+        if has(data, 54, "FAT16   ") { return "fat16" }
+    }
     if byte_at(data, 1080) == 83 && byte_at(data, 1081) == 239 {
         // ext2/3/4 superblock magic 0xEF53; incompat extents => ext4,
         // compat has_journal => ext3.
@@ -103,6 +106,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             }
         } else if args.len() >= 1 && args[0] == "drivers" {
             let arch = if args.len() >= 2 { args[1] } else { "x64" }
+            if !valid_arch(arch) {
+                std.sys.Stdio.eprintln("error: unknown arch")
+                return 1
+            }
             let names = ["ntfs", "exfat", "ext2", "btrfs", "xfs", "iso9660",
                          "udf", "hfs", "hfsplus", "erofs", "f2fs", "jfs", "squashfs"]
             let out = ""
@@ -143,8 +150,14 @@ fn sample(size: u64, off: u64, magic: str) -> Vec<u8> {
 
 test "detects filesystems" {
     assert detect(sample(1024, 3, "NTFS    ")) == "ntfs"
-    assert detect(sample(1024, 82, "FAT32   ")) == "fat32"
-    assert detect(sample(40000, 32769, "CD001")) == "iso9660"
+    let fat = sample(1024, 82, "FAT32   ")
+    fat[11] = 0
+    fat[12] = 2
+    assert detect(fat) == "fat32"
+    assert detect(sample(1024, 82, "FAT32   ")) == "unknown"
+    let iso = sample(40000, 32769, "CD001")
+    iso[32768] = 1
+    assert detect(iso) == "iso9660"
     assert detect(sample(70000, 65600, "_BHRfS_M")) == "btrfs"
     assert detect(sample(2048, 0, "")) == "unknown"
 }
